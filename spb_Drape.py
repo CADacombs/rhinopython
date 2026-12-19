@@ -27,6 +27,7 @@ Send any questions, comments, or script development service needs to
         Now, negative values are allowed for SpansBeyondEachSide.
 250120-21: Added routine for assign lowest neighbor to target misses.
 260917: Corrected python 2 shebang for Script Editor.
+261005: Bug fixes including single-surface target now use the _fit_Iter_transl_indiv_pts function.
 
 TODO:
     Create new HighToLow routine with a slightly new approach.
@@ -798,7 +799,6 @@ def _fit_NEW_High_to_low(ns_In=None, pts_Target=None, fTolerance=None, bDebug=Fa
     sEval = "uvs_Sorted_and_grouped_per_z[:9]"; print(sEval,'=',eval(sEval))
 
 
-
 def _fit_Iter_transl_High_to_low_9pts(pts_Target, ns_In, fTolerance, bDebug=False):
     """
     The 9-point groups are for degree-3 NurbsSrfs with simple interior knots.
@@ -1138,7 +1138,7 @@ def _fit_Iter_transl_High_to_low_9pts(pts_Target, ns_In, fTolerance, bDebug=Fals
     return ns_Out
 
 
-def _fit_Iter_transl_indiv_pts(pts, ns_In, fTolerance):
+def _fit_Iter_transl_indiv_pts(pts, ns_In, fTolerance, bDebug=False):
     """
     """
 
@@ -1685,10 +1685,14 @@ def processGeometry(rgObjs_toDrapeOver, srf_Starting, cPlane=rg.Plane.WorldXY, f
         rgObjs_Targets=rgObjs_toDrapeOver,
         bDebug=bDebug,
         )
+
     if not pts_Target:
         print("Projected points were not obtained.")
         return
 
+    if not any(pts_Target[u][v] for u, v in uvs_All):
+        print("The starting surface completely misses the target(s).")
+        return
 
     #[_addObject(pts_Target[u][v], xform_fromW) for u, v in uvs_All if pts_Target[u][v] is not None]
     #sc.doc.Views.Redraw(); return
@@ -1773,7 +1777,7 @@ def processGeometry(rgObjs_toDrapeOver, srf_Starting, cPlane=rg.Plane.WorldXY, f
     # TODO: Reevaluate using a different approach for fitting to a single surface.
     if (
         len(rgObjs_toDrapeOver) == 1 and
-        isinstance(rgObjs_toDrapeOver, rg.Brep) and
+        isinstance(rgObjs_toDrapeOver[0], rg.Brep) and
         rgObjs_toDrapeOver[0].Faces.Count == 1
     ):
         ns_Out = _fit_Iter_transl_indiv_pts(

@@ -18,6 +18,8 @@ from __future__ import absolute_import, division, print_function, unicode_litera
 250112-13: Added routine to support curves that already overlap. Refactored.
 250114: Added routine to lengthen each curve when length to PlaneSurface fails for both curves.
 250324: Bug fix.
+261026: Bug fixes.
+261027: Main routine improvements to achieve _Connect results when those are optimal.
 
 TODO:
     Add coincident tolerance, e.g., max((0.1*sc.ModelDistanceTolerance, 1e-4))
@@ -144,19 +146,21 @@ def getInput():
 
         res = go.GetMultiple(minimumNumber=2, maximumNumber=2)
 
-        if res == ri.GetResult.Cancel:
-            go.Dispose()
-            return
-
         if res == ri.GetResult.Object:
             objrefs = go.Objects()
             go.Dispose()
             return objrefs
 
-        for key in idxs_Opt:
-            if go.Option().Index == idxs_Opt[key]:
-                Opts.setValue(key, go.Option().CurrentListOptionIndex)
-                break
+        if res == ri.GetResult.Option:
+            for key in idxs_Opt:
+                if go.Option().Index == idxs_Opt[key]:
+                    Opts.setValue(key, go.Option().CurrentListOptionIndex)
+                    break
+            continue
+
+        # Safely catch Cancel, Nothing, or missed clicks without crashing
+        go.Dispose()
+        return
 
 
 def _formatDistance(fDistance, iPrecision=6):
@@ -172,60 +176,11 @@ def _formatDistance(fDistance, iPrecision=6):
     return "{:.{}g}".format(fDistance, iPrecision)
 
 
-def _createWorkingHalf(rgC_In, curveEnd):
-
-    t_MidLength = rgC_In.DivideByCount(segmentCount=2, includeEnds=False)[0]
-
-    return rgC_In.Trim(
-        rgC_In.Domain.T0 if curveEnd==rg.CurveEnd.Start else t_MidLength,
-        t_MidLength if curveEnd==rg.CurveEnd.Start else rgC_In.Domain.T1)
-
-
-def _createWorkingSegment(rgC_In, curveEnd):
-    if isinstance(rgC_In, (rg.ArcCurve, rg.LineCurve)):
-        return rgC_In.Duplicate()
-
-    if isinstance(rgC_In, rg.PolyCurve):
-        pc_WIP = rgC_In.Duplicate()
-        pc_WIP.RemoveNesting()
-        idx_Seg = pc_WIP.SegmentCount-1 if curveEnd==rg.CurveEnd.End else 0
-        seg = pc_WIP.SegmentCurve(idx_Seg) # Shouldn't be a PolyCurve.
-        if isinstance(seg, rg.PolyCurve):
-            raise Exception("Shouldn't be a PolyCurve.")
-        #sEval = "rgC_WIP.GetType().Name"; print(sEval,'=', eval(sEval))
-        if isinstance(seg, (rg.ArcCurve, rg.LineCurve)):
-            return seg
-
-    if isinstance(rgC_In, rg.PolylineCurve):
-        return rgC_In.DuplicateSegments()[-1]
-
-    if isinstance(rgC_In, rg.NurbsCurve):
-        if seg.SpanCount > 1:
-            idx_Span = seg.SpanCount-1 if curveEnd==rg.CurveEnd.End else 0
-            domain = seg.SpanDomain(idx_Span)
-            seg = seg.Trim(domain)
-
-    return seg
-
-
-def _arePtsWithinTolerance(pts, tolerance=1e-6):
-    fDistBetweenEnd_and_ClosestPt = pts[0].DistanceTo(pts[1])
-    return fDistBetweenEnd_and_ClosestPt <= tolerance
-
-
 def _pt_atWorkingEnd(rgCrv, curveEnd):
     if curveEnd == rg.CurveEnd.Start:
         return rgCrv.PointAtStart
     if curveEnd == rg.CurveEnd.End:
         return rgCrv.PointAtEnd
-    raise Exception("Wrong argument(s) passed to _pt_atWorkingEnd?")
-
-
-def _vector_atWorkingEnd(rgCrv, curveEnd):
-    if curveEnd == rg.CurveEnd.Start:
-        return rgCrv.TangentAtStart
-    if curveEnd == rg.CurveEnd.End:
-        return rgCrv.TangentAtEnd
     raise Exception("Wrong argument(s) passed to _pt_atWorkingEnd?")
 
 
@@ -235,227 +190,151 @@ def _distanceBetweenEnds(rgCrvs, curveEnds):
     return ptA.DistanceTo(ptB)
 
 
-def _isPtAtEndOfCrv(rgCrv, curveEnd, pt, tolerance=1e-6):
-    pt_WorkingEnd = _pt_atWorkingEnd(rgCrv, curveEnd)
-    return _arePtsWithinTolerance((pt, pt_WorkingEnd), tolerance=tolerance)
+def processCurves(rgCrvs_In, curveEnds, pick_pts=None, tolerance=-1.0, bDebug=False):
+    if tolerance < 0.0:
+        tolerance = 0.1 * sc.doc.ModelAbsoluteTolerance
 
-
-def _currentClosestPtParameters(rgCrvs, curveEnds, tolerance=1e-6):
-    pts = [None, None]
-
-    bSuccess, pts[0], pts[1] = rgCrvs[0].ClosestPoints(rgCrvs[1])
-    if not bSuccess:
-        raise Exception("Closest points not found for current curves. Why?")
-
-    fDistBetweenClosestPts_Segs_In = pts[0].DistanceTo(pts[1])
-    if fDistBetweenClosestPts_Segs_In > tolerance:
-        return
-
-    rgCs_Out = [None, None]
-
-    ts = [None, None]
-
-    for i in 0,1:
-
-        if _isPtAtEndOfCrv(rgCrvs[i], curveEnds[i], pts[i], tolerance=tolerance):
-            continue
-
-        bSuccess, t = rgCrvs[i].ClosestPoint(pts[i])
-        if not bSuccess:
-            continue
-
-        ts[i] = t
-
-    return ts
-
-
-def _trimCurveToParameter(rgCrv_In, curveEnd, t):
-    if curveEnd == rg.CurveEnd.Start:
-        return rgCrv_In.Trim(t, rgCrv_In.Domain.T1)
-
-    if curveEnd == rg.CurveEnd.End:
-        return rgCrv_In.Trim(rgCrv_In.Domain.T0, t)
-
-
-def _dist_pt_to_closestPt_on_Crv(pt, crv):
-    bSuccess, t = crv.ClosestPoint(pt)
-    if not bSuccess:
-        raise Exception("Closest point not found!")
-    pt_Closest = rg.Curve.PointAt(crv, t)
-    #sc.doc.Objects.AddPoint(pt_Closest)
-    return pt.DistanceTo(pt_Closest)
-
-
-def _extendByLength(rgCrv_toExtend, curveEnd_toExtend, rgCrv_Ref):
-    # Closest points between end of curve and opposite curve.
-    pt_End = _pt_atWorkingEnd(rgCrv_toExtend, curveEnd_toExtend)
-    #sc.doc.Objects.AddPoint(pt_End)
-
-    fDistFromCrvAEnd_toCrvB = _dist_pt_to_closestPt_on_Crv(pt_End, rgCrv_Ref)
-    sEval = "fDistFromCrvAEnd_toCrvB"; print(sEval,'=', eval(sEval))
-    #sEval = "curveEnd_toExtend"; print(sEval,'=', eval(sEval))
-
-
-    rgC_Extended = rg.Curve.Extend(
-        rgCrv_toExtend,
-        side=curveEnd_toExtend,
-        length=2.0*fDistFromCrvAEnd_toCrvB,
-        style=rg.CurveExtensionStyle.Smooth)
-
-    return rgC_Extended
-
-
-
-    #line = rg.Line(
-    #    start=pt_End,
-    #    span=fDistFromCrvAEnd_toCrvB*_vector_atWorkingEnd(rgCrv_toExtend, curveEnd_toExtend))
-    #lc = rg.LineCurve(line)
-    #sc.doc.Objects.AddCurve(lc)
-    #sc.doc.Views.Redraw(); 1/0
-
-    # Extend by line.
-    #rgC_LineExtended = rg.Curve.Extend(
-    #    rgCrv_toExtend,
-    #    side=curveEnd_toExtend,
-    #    length=2.0*fDistFromCrvAEnd_toCrvB,
-    #    style=rg.CurveExtensionStyle.Line)
-    #sc.doc.Objects.AddCurve(rgC_LineExtended)
-    #sc.doc.Views.Redraw(); 1/0
-
-    # Closest points with line and opposite curve.
-
-
-
-    # Use the distance between closest point on line to lengthen its origin curve. (1.5*distance)
-    # Return the curve.
-    #pass
-
-    pass # In Visual Studio, a non-comment below comments allows code folding.
-
-
-def processCurves(rgCrvs_In, curveEnds, tolerance=1e-6, bDebug=False):
-    """
-    Parameters:
-        rgCrvs_In: list, tuple, etc., of 2 rg.Curves
-        curveEnds: list, tuple, etc., of 2 rg.CurveEnds
-        tolerance: float
-        bDebug: bool
-
-    Returns: tuple of 2 items:
-        list(rg.Curves) or None
-        str(Feedback on fail, etc.) or None
-    """
-
-    # First, test whether trim or extend is even needed.
     fDistBetwnEnds = _distanceBetweenEnds(rgCrvs_In, curveEnds)
-    if fDistBetwnEnds <= tolerance:
-        return None, "Distance between ends is already {}. Curve were not modified.".format(_formatDistance(fDistBetwnEnds))
+    if fDistBetwnEnds <= tolerance: 
+        return [None, None], "Distance between ends is already 0."
 
+    sLog = ""
 
-    # Set up to use in loops.
-    rgCs_In = rgCrvs_In
-    #sEval = "curveEnds"; print(sEval,'=', eval(sEval))
+    # 1. Use full curves (WIP halves hide valid intersections and scramble parameters)
+    rgCs_PostExtend = [rgCrvs_In[0].Duplicate(), rgCrvs_In[1].Duplicate()]
+    
+    # 2. Extend them upfront by 1.5x the gap. 
+    # This guarantees the "intended" intersection physically forms BEFORE we check.
+    upfront_ext = fDistBetwnEnds * 1.5
+    for i in 0, 1:
+        ext_crv = rgCs_PostExtend[i].Extend(side=curveEnds[i], length=upfront_ext, style=rg.CurveExtensionStyle.Smooth)
+        if ext_crv:
+            rgCs_PostExtend[i].Dispose()
+            rgCs_PostExtend[i] = ext_crv
+            
+    intersection_event = None
+    closest_pts = [None, None]
+    
+    # 3. Check for intersections on these fully extended curves
+    intersections = rg.Intersect.Intersection.CurveCurve(rgCs_PostExtend[0], rgCs_PostExtend[1], tolerance, 0.0)
+    
+    if intersections and intersections.Count > 0:
+        # ARC-LENGTH SCORING: Find the minimum sum of arc lengths from the pick points
+        min_score = float('inf')
+        for event in intersections:
+            score = 0.0
+            for i in 0, 1:
+                pt_pick = pick_pts[i] if (pick_pts and pick_pts[i]) else rgCrvs_In[i].PointAt(rgCrvs_In[i].Domain.Mid)
+                bSucc, t_pick = rgCs_PostExtend[i].ClosestPoint(pt_pick)
 
-    rgCs_WIP = [None, None]
+                # Check if the event is an overlap (colinear/concentric)
+                if event.IsOverlap:
+                    t_int = event.OverlapA.Mid if i == 0 else event.OverlapB.Mid
+                else:
+                    t_int = event.ParameterA if i == 0 else event.ParameterB
 
-    for i in 0,1:
-        #rgCs_WIP[i] = _createWorkingSegment(rgCs_In[i], curveEnds[i])
-        rgCs_WIP[i] = _createWorkingHalf(rgCs_In[i], curveEnds[i])
-        #sc.doc.Objects.AddCurve(rgCs_WIP[i])
+                if bSucc:
+                    interval = rg.Interval(t_pick, t_int)
+                    interval.MakeIncreasing()
+                    score += rgCs_PostExtend[i].GetLength(interval)
+                else:
+                    score += float('inf')
+                    
+            if score < min_score:
+                min_score = score
+                intersection_event = event
+                
+    else:
+        # 4. If they STILL don't intersect, fall back to the patience loop for 3D closest points
+        prev_closest_dist = float('inf')
+        patience_limit = 12
+        patience = 0
+        step_length = fDistBetwnEnds * 0.5
+        
+        for iteration in range(40):
+            intersections = rg.Intersect.Intersection.CurveCurve(rgCs_PostExtend[0], rgCs_PostExtend[1], tolerance, 0.0)
+            if intersections and intersections.Count > 0:
+                intersection_event = intersections[0] 
+                break
+                
+            bSuccess, ptA, ptB = rgCs_PostExtend[0].ClosestPoints(rgCs_PostExtend[1])
+            if not bSuccess: return None, "Closest points failed."
+            
+            current_closest_dist = ptA.DistanceTo(ptB)
+            if current_closest_dist < prev_closest_dist:
+                closest_pts = [ptA, ptB]
+                prev_closest_dist = current_closest_dist
+                patience = 0
+            else:
+                patience += 1
+                if patience > patience_limit: break
+                
+            for i in 0, 1:
+                ext_crv = rgCs_PostExtend[i].Extend(side=curveEnds[i], length=step_length, style=rg.CurveExtensionStyle.Smooth)
+                if ext_crv:
+                    rgCs_PostExtend[i].Dispose()
+                    rgCs_PostExtend[i] = ext_crv
 
-
-    # Before extending, try closest points of current segments.
-    rv = _currentClosestPtParameters(rgCs_WIP, curveEnds)
-    if rv:
-        ts = rv
-        rgCs_Out = [None, None]
-        for i in 0,1:
-            if ts[i] is None:
-                continue
-            rgCs_Out[i] = _trimCurveToParameter(rgCs_In[i], curveEnds[i], ts[i])
-
-        return rgCs_Out, None
-
-
-    # Extend then check for closest point.
-
-    planes = [None, None]
-
-    for i in 0,1:
-        bSuccess, planes[i] = rgCs_WIP[i].PerpendicularFrameAt(
-            rgCs_WIP[i].Domain.T1 if curveEnds[i]==rg.CurveEnd.End else rgCs_WIP[i].Domain.T0)
-        if not bSuccess: raise Exception("Failed to obtain frame from curve [{}].".format(i))
-
-    fDistBetweenEnds_In = planes[0].Origin.DistanceTo(planes[1].Origin)
-    sEval = "fDistBetweenEnds_In"; print(sEval,'=', eval(sEval))
-
-    rgCs_PostExtend = [None, None]
-    # PostExtend just means after either or both have been extended.
-    # If not both, a duplicate of the working half of the original is used instead.
-
-    for i in 0,1:
-        curveEnd = curveEnds[i]
-        plane_Opp = planes[int(not bool(i))]
-        ps = rg.PlaneSurface(
-            plane_Opp,
-            xExtents=rg.Interval(-1.0*fDistBetweenEnds_In, 1.0*fDistBetweenEnds_In),
-            yExtents=rg.Interval(-1.0*fDistBetweenEnds_In, 1.0*fDistBetweenEnds_In))
-        #sc.doc.Objects.AddSurface(ps)
-
-        rgC_WIP_Extnsn = rgCs_WIP[i].Extend(
-            side=curveEnd,
-            style=rg.CurveExtensionStyle.Smooth,
-            geometry=(ps,))
-        #sc.doc.Objects.AddCurve(rgC_WIP_Extnsn)
-        sEval = "rgC_WIP_Extnsn"; print(sEval,'=', eval(sEval))
-        rgCs_PostExtend[i] = rgC_WIP_Extnsn
-
-
-    if not any(rgCs_PostExtend):
-        print("Neither curve was extended. WIP: Creating new routine for this condition, e.g., measure from end to opposite curve and Curve.Extend by a multiple of that distance.")
-
-    if not all(rgCs_PostExtend):
-        for i in 0,1:
-            if not rgCs_PostExtend[i]:
-                rgCs_PostExtend[i] = _extendByLength(rgCs_WIP[i], curveEnds[i], rgCs_WIP[(i+1)%2])
-
-    pts = [None, None]
-
-    bSuccess, pts[0], pts[1] = rgCs_PostExtend[0].ClosestPoints(rgCs_PostExtend[1])
-    if not bSuccess:
-        return None, "Closest points not found."
-
-    ts = [None, None]
-
-    for i in 0,1:
-        bSuccess, t = rgCs_PostExtend[i].ClosestPoint(pts[i])
-        if bSuccess:
-            ts[i] = t
+    # -------------------------------------------------------------
+    # Final Parameter Extraction & Split Selection
+    # -------------------------------------------------------------
+    target_pts = [None, None]
+    
+    if intersection_event:
+        if intersection_event.IsOverlap:
+            target_pts[0] = rgCs_PostExtend[0].PointAt(intersection_event.OverlapA.Mid)
+            target_pts[1] = rgCs_PostExtend[1].PointAt(intersection_event.OverlapB.Mid)
+        else:
+            target_pts[0] = intersection_event.PointA
+            target_pts[1] = intersection_event.PointB
+    else:
+        target_pts[0] = closest_pts[0]
+        target_pts[1] = closest_pts[1]
 
     for _ in rgCs_PostExtend: _.Dispose()
 
     rgCs_Out = [None, None]
+    ext_len_used = upfront_ext + (fDistBetwnEnds * 20.0) # Massive overkill extension to ensure Split works
 
-    for i in 0,1:
-        if rgCs_In[i].Domain.IncludesParameter(ts[i]):
-            rgCs_Out[i] = _trimCurveToParameter(rgCs_In[i], curveEnds[i], ts[i])
+    for i in 0, 1:
+        if target_pts[i] is None: continue
+            
+        pt_pick = pick_pts[i] if (pick_pts and pick_pts[i]) else rgCrvs_In[i].PointAt(rgCrvs_In[i].Domain.Mid)
+        
+        bSucc, t_orig = rgCrvs_In[i].ClosestPoint(target_pts[i])
+        is_on_orig = bSucc and rgCrvs_In[i].PointAt(t_orig).DistanceTo(target_pts[i]) <= tolerance
+        
+        working_crv = rgCrvs_In[i].Duplicate() if is_on_orig else (rgCrvs_In[i].Extend(curveEnds[i], ext_len_used, rg.CurveExtensionStyle.Smooth) or rgCrvs_In[i].Duplicate())
+        bSucc, t_split = working_crv.ClosestPoint(target_pts[i])
+        
+        if bSucc:
+            pieces = working_crv.Split(t_split)
+            if pieces and len(pieces) > 0:
+                best_piece = None
+                min_dist = float('inf')
+                dists = []
+                
+                for p in pieces:
+                    b, t = p.ClosestPoint(pt_pick)
+                    dist = p.PointAt(t).DistanceTo(pt_pick)
+                    dists.append(dist)
+                    if dist < min_dist:
+                        min_dist = dist
+                        best_piece = p
+                        
+                # Detect if the pick point was exactly on the split (tie distance)
+                if len(dists) > 1 and abs(dists[0] - dists[1]) <= sc.doc.ModelAbsoluteTolerance:
+                    msg = "Notice: Curve {} was picked within {} of the intersection. Therefore, an arbitrary segment may be the result.".format(i+1, sc.doc.ModelAbsoluteTolerance)
+                    if sLog == "": sLog = msg
+                    else: sLog += "\n" + msg
+
+                rgCs_Out[i] = best_piece if best_piece else working_crv
+            else:
+                rgCs_Out[i] = working_crv 
         else:
-            #sEval = "rgCs_In[i].Domain"; print(sEval,'=', eval(sEval))
-            domain_Ext = rg.Interval(rgCs_In[i].Domain)
-            #sEval = "ts[iC]"; print(sEval,'=', eval(sEval))
-            domain_Ext.Grow(ts[i])
-            #sEval = "domain_Ext"; print(sEval,'=', eval(sEval))
-            rgC_Final_Extnsn = rgCs_In[i].Extend(domain=domain_Ext)
-            #rgC_Final_Extnsn = rgCs_In[i].Extend(
-            #    side=curveEnds[iC],
-            #    style=rg.CurveExtensionStyle.Smooth,
-            #    endPoint=pts[iC])
-            rgCs_Out[i] = rgC_Final_Extnsn
-
-
-    #sEval = "rvs"; print(sEval,'=', eval(sEval))
-
-    return rgCs_Out, None
+            rgCs_Out[i] = working_crv 
+            
+    return rgCs_Out, sLog
 
 
 def processCurveObjects(rhCrv_In_A, rhCrv_In_B, curveEnd_A, curveEnd_B, bReplace=True, bEcho=True, bDebug=False):
@@ -467,10 +346,13 @@ def processCurveObjects(rhCrv_In_A, rhCrv_In_B, curveEnd_A, curveEnd_B, bReplace
     rgC_In_A = rdC_In_A.Geometry
     rgC_In_B = rdC_In_B.Geometry
 
+    pick_pts = [rhCrv_In_A.SelectionPoint(), rhCrv_In_B.SelectionPoint()]
+
     rv = processCurves(
         rgCrvs_In=(rgC_In_A, rgC_In_B),
         curveEnds=(curveEnd_A, curveEnd_B),
-        tolerance=1e-6,
+        pick_pts=pick_pts, # Pass them here
+        tolerance=0.1*sc.doc.ModelAbsoluteTolerance,
         bDebug=bDebug,
         )
     if rv is None:
@@ -479,7 +361,7 @@ def processCurveObjects(rhCrv_In_A, rhCrv_In_B, curveEnd_A, curveEnd_B, bReplace
     rgCs_Res, sLog = rv
 
     if not any(rgCs_Res):
-        print("Neither curve was modified.")
+        print("{} Neither curve was modified.".format(sLog))
         return
 
 
@@ -508,26 +390,28 @@ def processCurveObjects(rhCrv_In_A, rhCrv_In_B, curveEnd_A, curveEnd_B, bReplace
 
 
     if bEcho:
+        if sLog: print(sLog)
+        
+        # Dynamically find the newly formed joint by measuring all 4 endpoints
+        crvA_out = rgCs_Res[0] if rgCs_Res[0] else rgC_In_A
+        crvB_out = rgCs_Res[1] if rgCs_Res[1] else rgC_In_B
+        
+        ptsA = [crvA_out.PointAtStart, crvA_out.PointAtEnd]
+        ptsB = [crvB_out.PointAtStart, crvB_out.PointAtEnd]
+        
+        final_dist = float('inf')
+        for pa in ptsA:
+            for pb in ptsB:
+                dist = pa.DistanceTo(pb)
+                if dist < final_dist:
+                    final_dist = dist
+                    
         print("Distance between ends: {} -> {}".format(
             _formatDistance(
                 _distanceBetweenEnds((rgC_In_A, rgC_In_B), (curveEnd_A, curveEnd_B))
-                ),
-            _formatDistance(
-                _distanceBetweenEnds(
-                    (rgCs_Res[0] if rgCs_Res[0] else rgC_In_A,
-                    rgCs_Res[1] if rgCs_Res[1] else rgC_In_B),
-                    (curveEnd_A, curveEnd_B)))
-            ))
-
-    #sEval = "gOuts"; print(sEval,'=', eval(sEval))
-
-    #sc.doc.Objects.UnselectAll()
-    #if sc.doc.Objects.Select(rdC_In_A.Id):
-    #    s += " and is selected."
-    #else:
-    #    s += " but could not be selected."
-
-    #print(s)
+            ),
+            _formatDistance(final_dist)
+        ))
 
     return gOuts
 

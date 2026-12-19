@@ -1,8 +1,8 @@
-"""
-"""
-
-#! python 2  Must be on a line number less than 32.
+#! python 2
 from __future__ import absolute_import, division, print_function, unicode_literals
+
+"""
+"""
 
 """
 160507: Created.
@@ -13,7 +13,7 @@ from __future__ import absolute_import, division, print_function, unicode_litera
 210630: Added another option quick set.
 220623: Expanded printed output.
 220810: Fixed bug where text dots were not added on the current layer.
-250924: Modified an option default value.
+250924, 261218: Modified an option default value.
 """
 
 import Rhino
@@ -53,7 +53,7 @@ class Opts:
         names[key] = key[1:] # Overwrite as wanted in the following.
     
     key = 'fLength_MaxPos'
-    values[key] = 0.1 * sc.doc.ModelAbsoluteTolerance
+    values[key] = 0.001 * sc.doc.ModelAbsoluteTolerance
     names[key] = 'MaxEdgeLengthToSel'
     riOpts[key] = ri.Custom.OptionDouble(values[key])
     stickyKeys[key] = '{}({})({})'.format(key, __file__, sc.doc.Name)
